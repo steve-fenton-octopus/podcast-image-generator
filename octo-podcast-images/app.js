@@ -1,0 +1,587 @@
+document.addEventListener('DOMContentLoaded', () => {
+    const FONT_LOAD_DELAY_MS = 200;
+    const COVER_CANVAS_SIZE = 1440;
+
+    // Palette
+    const PALETTES = {
+        dark: {
+            canvas: '#272d3a',
+            dotShift: -18, // dots are slightly darker than the canvas
+            chevron: '#141820',
+            photoBg: '#b3b9c6',
+            text: '#ffffff',
+            pillBg: '#ffffff',
+            pillText: '#0d1117',
+            panelShadow: 'rgba(0, 0, 0, 0.45)',
+            pillShadow: 'rgba(0, 0, 0, 0.35)',
+            logo: 'defaults/logo-dark.png'
+        },
+        light: {
+            canvas: '#f3f4f6',
+            dotShift: -16, // dots are slightly darker than the canvas
+            chevron: '#ffffff',
+            photoBg: '#b3b9c6',
+            text: '#000000',
+            pillBg: '#000000',
+            pillText: '#ffffff',
+            panelShadow: 'rgba(0, 0, 0, 0.18)',
+            pillShadow: 'rgba(0, 0, 0, 0.25)',
+            logo: 'defaults/logo-light.png'
+        }
+    };
+    let P = PALETTES.dark; // palette in use for the current render
+
+    // Fonts
+    const SANS_FONT = '"Inter", "Helvetica Neue", Arial, sans-serif';
+    const MONO_FONT = '"Courier Prime", "Courier New", monospace';
+
+    // Layout (based on a 2560x1440 canvas)
+    const LOGO_Y = 92;
+    const LOGO_HEIGHT = 72; // height of the visible logo (icon) once trimmed
+
+    const SERIES_TITLE_Y = 225;
+    const SERIES_TITLE_SIZE = 84;
+    const COVER_SERIES_TITLE_Y = 300;
+
+    const EPISODE_TITLE_SIZE = 116;
+    const EPISODE_TITLE_Y = 1290;
+    const COVER_EPISODE_TITLE_SIZE = 130;
+
+    const CHEVRON_PEAK_Y = 385;
+    const CHEVRON_SIDE_Y = 1255;
+    const CHEVRON_LINE_WIDTH = 6;
+
+    const DIAMOND_SPACING = 44;
+    // Diamond half-diagonal grows from top to bottom of the canvas
+    const DIAMOND_SIZE_TOP = 4;
+    const DIAMOND_SIZE_BOTTOM = 15;
+
+    const PANEL_Y = 448;
+    const PANEL_WIDTH = 490;
+    const PANEL_HEIGHT = 638;
+    const PANEL_GAP = 210;
+    const PANEL_BORDER = 5;
+    const PANEL_RADIUS = 10;
+
+    const NAME_PILL_HEIGHT = 78;
+    const NAME_PILL_INSET = 34;
+    const NAME_PILL_OFFSET = -6; // pill centre relative to the panel bottom edge
+    const NAME_TEXT_SIZE = 42;
+
+    const BADGE_X = 2305;
+    const BADGE_Y = 242;
+    const BADGE_POINTS = 8;
+    const BADGE_OUTER_RADIUS = 232;
+    const BADGE_INNER_RADIUS = 150;
+    const BADGE_ROTATION = -0.12;
+    const BADGE_TEXT_SIZE = 130;
+
+    const STATE = {
+        participants: [] // stores { id, name, imgObj, imgSrc }
+    };
+
+    const canvas = document.getElementById('thumbnail-canvas');
+    const ctx = canvas.getContext('2d');
+
+    // One logo per mode; each is trimmed to its visible (non-transparent) area once loaded
+    const logos = {};
+    Object.entries(PALETTES).forEach(([mode, palette]) => {
+        const img = new Image();
+        const logo = { img, loaded: false, crop: null };
+        img.onload = () => {
+            logo.crop = findOpaqueBounds(img);
+            logo.loaded = true;
+            refreshPreview();
+        };
+        img.src = palette.logo;
+        logos[mode] = logo;
+    });
+
+    let previewFrameScheduled = false;
+    function refreshPreview() {
+        if (previewFrameScheduled) return;
+        previewFrameScheduled = true;
+        requestAnimationFrame(() => {
+            previewFrameScheduled = false;
+            renderCanvas(ctx);
+        });
+    }
+
+    document.fonts.ready.then(() => {
+        setTimeout(refreshPreview, FONT_LOAD_DELAY_MS);
+    });
+
+    // Inputs
+    const seriesTitleInput = document.getElementById('seriesTitle');
+    const episodeTitleInput = document.getElementById('episodeTitle');
+    const episodeNumberInput = document.getElementById('episodeNumber');
+    const themeColorInput = document.getElementById('themeColor');
+    const colorModeInputs = document.querySelectorAll('input[name="colorMode"]');
+    const chevronColorInput = document.getElementById('chevronColor');
+    const canvasColorInput = document.getElementById('canvasColor');
+
+    // Reset the chevron and canvas pickers to the defaults for the chosen mode
+    function applyModeDefaults() {
+        const palette = PALETTES[getColorMode()];
+        chevronColorInput.value = palette.chevron;
+        canvasColorInput.value = palette.canvas;
+    }
+
+    function getColorMode() {
+        const checked = document.querySelector('input[name="colorMode"]:checked');
+        return checked && PALETTES[checked.value] ? checked.value : 'dark';
+    }
+
+    // Buttons
+    const generateBtn = document.getElementById('generate-btn');
+    const downloadBtn = document.getElementById('download-btn');
+    const downloadCoverBtn = document.getElementById('download-cover-btn');
+    const addParticipantBtn = document.getElementById('add-participant');
+
+    // Form elements
+    const participantsList = document.getElementById('participants-list');
+    const participantTemplate = document.getElementById('participant-template');
+
+    function slugifyEpisodeFilename(title) {
+        return title.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    }
+
+    function createParticipantRow(initialName = '', initialImageUrl = null) {
+        const id = Date.now().toString() + Math.random().toString();
+        const clone = participantTemplate.content.cloneNode(true);
+        const row = clone.querySelector('.participant-item');
+        row.dataset.id = id;
+
+        const nameInput = clone.querySelector('.participant-name');
+        const fileInput = clone.querySelector('.participant-image-input');
+        const fileNameDisplay = clone.querySelector('.file-name');
+        const removeBtn = clone.querySelector('.btn-remove-participant');
+
+        const participantObj = { id, name: initialName || 'Guest', imgObj: null, imgSrc: '' };
+        STATE.participants.push(participantObj);
+
+        if (initialName) {
+            nameInput.value = initialName;
+        }
+
+        if (initialImageUrl) {
+            const fileName = initialImageUrl.split('/').pop();
+            fileNameDisplay.textContent = fileName;
+            const img = new Image();
+            img.onload = function () {
+                participantObj.imgObj = img;
+                participantObj.imgSrc = initialImageUrl;
+                refreshPreview();
+            };
+            img.src = initialImageUrl;
+        }
+
+        nameInput.addEventListener('input', (e) => {
+            participantObj.name = e.target.value;
+            refreshPreview();
+        });
+
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files && e.target.files[0]) {
+                const file = e.target.files[0];
+                fileNameDisplay.textContent = file.name;
+
+                const reader = new FileReader();
+                reader.onload = function (event) {
+                    const img = new Image();
+                    img.onload = function () {
+                        participantObj.imgObj = img;
+                        participantObj.imgSrc = event.target.result;
+                        refreshPreview();
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        removeBtn.addEventListener('click', () => {
+            STATE.participants = STATE.participants.filter(p => p.id !== id);
+            row.remove();
+            refreshPreview();
+        });
+
+        participantsList.appendChild(clone);
+    }
+
+    // Add initial participant rows from defaults
+    const defaultParticipants = [
+        'Tony-Kelly.png',
+        'Bob-Walker.jpeg',
+        'Steve-Fenton.png'
+    ];
+
+    defaultParticipants.forEach(filename => {
+        const name = filename.replace(/\.[^/.]+$/, "").replace(/-/g, " ");
+        createParticipantRow(name, `defaults/Participants/${filename}`);
+    });
+
+    addParticipantBtn.addEventListener('click', () => {
+        createParticipantRow();
+        refreshPreview();
+    });
+
+    seriesTitleInput.addEventListener('input', refreshPreview);
+    episodeTitleInput.addEventListener('input', refreshPreview);
+    episodeNumberInput.addEventListener('input', refreshPreview);
+    themeColorInput.addEventListener('input', refreshPreview);
+    colorModeInputs.forEach(input => input.addEventListener('change', () => {
+        applyModeDefaults();
+        refreshPreview();
+    }));
+    chevronColorInput.addEventListener('input', refreshPreview);
+    canvasColorInput.addEventListener('input', refreshPreview);
+    applyModeDefaults();
+
+    generateBtn.addEventListener('click', () => {
+        refreshPreview();
+        downloadBtn.disabled = false;
+        downloadCoverBtn.disabled = false;
+    });
+
+    downloadBtn.addEventListener('click', () => {
+        const link = document.createElement('a');
+        const episodeFileName = slugifyEpisodeFilename(episodeTitleInput.value);
+        link.download = `${episodeFileName}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+    });
+
+    downloadCoverBtn.addEventListener('click', () => {
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = COVER_CANVAS_SIZE;
+        tempCanvas.height = COVER_CANVAS_SIZE;
+
+        const coverCtx = tempCanvas.getContext('2d');
+        renderCanvas(coverCtx, true);
+
+        const link = document.createElement('a');
+        const episodeFileName = slugifyEpisodeFilename(episodeTitleInput.value);
+        link.download = `${episodeFileName}-cover.png`;
+        link.href = tempCanvas.toDataURL('image/png');
+        link.click();
+    });
+
+    // ----------------------------------------------------
+    // Canvas drawing
+    // ----------------------------------------------------
+    let currentLogo = null;
+
+    function renderCanvas(renderCtx, isCover = false) {
+        const width = renderCtx.canvas.width;
+        const height = renderCtx.canvas.height;
+        const themeColor = themeColorInput.value;
+        const mode = getColorMode();
+        P = PALETTES[mode];
+        currentLogo = logos[mode];
+
+        drawBackground(renderCtx, width, height, themeColor, isCover);
+        drawLogo(renderCtx, width / 2, LOGO_Y);
+
+        if (isCover) {
+            drawSeriesTitle(renderCtx, seriesTitleInput.value, width / 2, COVER_SERIES_TITLE_Y);
+            drawEpisodeTitle(renderCtx, balanceText(episodeTitleInput.value), width / 2, height * 0.68, COVER_EPISODE_TITLE_SIZE);
+            return;
+        }
+
+        drawSeriesTitle(renderCtx, seriesTitleInput.value, width / 2, SERIES_TITLE_Y);
+        drawParticipants(renderCtx, width, themeColor);
+        drawEpisodeBadge(renderCtx, episodeNumberInput.value, themeColor, width);
+        drawEpisodeTitle(renderCtx, [episodeTitleInput.value], width / 2, EPISODE_TITLE_Y, EPISODE_TITLE_SIZE, width - 160);
+    }
+
+    function drawBackground(ctx, width, height, themeColor, isCover) {
+        ctx.save();
+
+        ctx.fillStyle = canvasColorInput.value;
+        ctx.fillRect(0, 0, width, height);
+        drawDiamondPattern(ctx, width, height);
+
+        // The cover is square, so scale the chevron geometry to keep a similar look
+        const peakY = isCover ? height * 0.42 : CHEVRON_PEAK_Y;
+        const sideY = isCover ? height * 0.9 : CHEVRON_SIDE_Y;
+
+        ctx.beginPath();
+        ctx.moveTo(0, sideY);
+        ctx.lineTo(width / 2, peakY);
+        ctx.lineTo(width, sideY);
+        ctx.lineTo(width, height);
+        ctx.lineTo(0, height);
+        ctx.closePath();
+        ctx.fillStyle = chevronColorInput.value;
+        ctx.fill();
+
+        const slope = (sideY - peakY) / (width / 2);
+        const overreach = 20;
+        ctx.beginPath();
+        ctx.moveTo(-overreach, sideY + slope * overreach);
+        ctx.lineTo(width / 2, peakY);
+        ctx.lineTo(width + overreach, sideY + slope * overreach);
+        ctx.lineWidth = CHEVRON_LINE_WIDTH;
+        ctx.strokeStyle = themeColor;
+        ctx.lineJoin = 'miter';
+        ctx.miterLimit = 20;
+        ctx.stroke();
+
+        ctx.restore();
+    }
+
+    function drawDiamondPattern(ctx, width, height) {
+        ctx.save();
+        ctx.fillStyle = shiftColor(canvasColorInput.value, P.dotShift);
+        const half = DIAMOND_SPACING / 2;
+        let row = 0;
+        for (let y = half; y < height + DIAMOND_SPACING; y += half, row++) {
+            const shiftX = row % 2 === 0 ? half : 0;
+            const t = Math.min(Math.max(y / height, 0), 1);
+            const size = DIAMOND_SIZE_TOP + (DIAMOND_SIZE_BOTTOM - DIAMOND_SIZE_TOP) * t;
+            for (let x = shiftX; x < width + DIAMOND_SPACING; x += DIAMOND_SPACING) {
+                ctx.beginPath();
+                ctx.moveTo(x, y - size);
+                ctx.lineTo(x + size, y);
+                ctx.lineTo(x, y + size);
+                ctx.lineTo(x - size, y);
+                ctx.closePath();
+                ctx.fill();
+            }
+        }
+        ctx.restore();
+    }
+
+    function drawLogo(ctx, centerX, centerY) {
+        if (!currentLogo || !currentLogo.loaded) return;
+        const logoImg = currentLogo.img;
+        const crop = currentLogo.crop || { x: 0, y: 0, w: logoImg.width, h: logoImg.height };
+        const drawH = LOGO_HEIGHT;
+        const drawW = drawH * (crop.w / crop.h);
+        ctx.drawImage(
+            logoImg,
+            crop.x, crop.y, crop.w, crop.h,
+            centerX - drawW / 2, centerY - drawH / 2, drawW, drawH
+        );
+    }
+
+    // Trim transparent padding so the logo can be sized and centred by its visible content.
+    // Falls back to the full image if pixels can't be read (e.g. opened via file://).
+    function findOpaqueBounds(img) {
+        try {
+            const c = document.createElement('canvas');
+            c.width = img.width;
+            c.height = img.height;
+            const cctx = c.getContext('2d');
+            cctx.drawImage(img, 0, 0);
+            const data = cctx.getImageData(0, 0, c.width, c.height).data;
+            let minX = c.width, minY = c.height, maxX = -1, maxY = -1;
+            for (let y = 0; y < c.height; y++) {
+                for (let x = 0; x < c.width; x++) {
+                    if (data[(y * c.width + x) * 4 + 3] > 8) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX < 0) return null;
+            return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function drawSeriesTitle(ctx, text, x, y) {
+        if (!text) return;
+        ctx.save();
+        ctx.font = `700 ${SERIES_TITLE_SIZE}px ${MONO_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = P.text;
+        ctx.fillText(text, x, y);
+        ctx.restore();
+    }
+
+    function drawEpisodeTitle(ctx, lines, x, y, fontSize, maxWidth) {
+        const content = lines.filter(Boolean);
+        if (content.length === 0) return;
+
+        ctx.save();
+        ctx.font = `400 ${fontSize}px ${SANS_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = P.text;
+
+        const lineHeight = fontSize * 1.15;
+        const startY = y - ((content.length - 1) * lineHeight) / 2;
+        content.forEach((line, i) => {
+            ctx.fillText(line, x, startY + i * lineHeight, maxWidth);
+        });
+        ctx.restore();
+    }
+
+    function drawParticipants(ctx, width, themeColor) {
+        const activeParticipants = STATE.participants.filter(p => p.imgObj);
+        if (activeParticipants.length === 0) return;
+
+        const n = activeParticipants.length;
+        const sideMargin = 120;
+        let panelWidth = PANEL_WIDTH;
+        let gap = PANEL_GAP;
+        const naturalWidth = n * panelWidth + (n - 1) * gap;
+        if (naturalWidth > width - sideMargin * 2) {
+            const scale = (width - sideMargin * 2) / naturalWidth;
+            panelWidth *= scale;
+            gap *= scale;
+        }
+        const groupWidth = n * panelWidth + (n - 1) * gap;
+        const startX = (width - groupWidth) / 2;
+
+        activeParticipants.forEach((p, idx) => {
+            const x = startX + idx * (panelWidth + gap);
+            drawParticipantPanel(ctx, p, x, PANEL_Y, panelWidth, PANEL_HEIGHT, themeColor);
+            drawNamePill(ctx, p.name, x, PANEL_Y + PANEL_HEIGHT, panelWidth);
+        });
+    }
+
+    function drawParticipantPanel(ctx, p, x, y, w, h, themeColor) {
+        ctx.save();
+
+        // Soft shadow
+        ctx.shadowColor = P.panelShadow;
+        ctx.shadowBlur = 30;
+        ctx.shadowOffsetY = 10;
+        roundedRect(ctx, x, y, w, h, PANEL_RADIUS);
+        ctx.fillStyle = themeColor;
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+
+        // Photo area
+        const ix = x + PANEL_BORDER;
+        const iy = y + PANEL_BORDER;
+        const iw = w - PANEL_BORDER * 2;
+        const ih = h - PANEL_BORDER * 2;
+
+        ctx.save();
+        roundedRect(ctx, ix, iy, iw, ih, Math.max(PANEL_RADIUS - PANEL_BORDER, 2));
+        ctx.clip();
+        ctx.fillStyle = P.photoBg;
+        ctx.fillRect(ix, iy, iw, ih);
+
+        // Cover-fit, anchored to the bottom so heads and shoulders sit naturally
+        const img = p.imgObj;
+        const scale = Math.max(iw / img.width, ih / img.height);
+        const dw = img.width * scale;
+        const dh = img.height * scale;
+        const dx = ix + (iw - dw) / 2;
+        const dy = iy + (ih - dh);
+        ctx.drawImage(img, dx, dy, dw, dh);
+        ctx.restore();
+
+        ctx.restore();
+    }
+
+    function drawNamePill(ctx, name, panelX, panelBottom, panelWidth) {
+        if (!name || !name.trim()) return;
+
+        ctx.save();
+        const pillX = panelX + NAME_PILL_INSET;
+        const pillW = panelWidth - NAME_PILL_INSET * 2;
+        const centerY = panelBottom + NAME_PILL_OFFSET;
+        const pillY = centerY - NAME_PILL_HEIGHT / 2;
+
+        ctx.shadowColor = P.pillShadow;
+        ctx.shadowBlur = 16;
+        ctx.shadowOffsetY = 4;
+        roundedRect(ctx, pillX, pillY, pillW, NAME_PILL_HEIGHT, NAME_PILL_HEIGHT / 2);
+        ctx.fillStyle = P.pillBg;
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+
+        ctx.font = `500 ${NAME_TEXT_SIZE}px ${SANS_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = P.pillText;
+        ctx.fillText(name, pillX + pillW / 2, centerY + 2, pillW - 40);
+        ctx.restore();
+    }
+
+    function drawEpisodeBadge(ctx, text, themeColor, width) {
+        if (!text) return;
+
+        ctx.save();
+        const scaleX = width / 2560;
+        ctx.translate(BADGE_X * scaleX, BADGE_Y);
+        ctx.rotate(BADGE_ROTATION);
+
+        ctx.beginPath();
+        for (let i = 0; i < BADGE_POINTS * 2; i++) {
+            const r = i % 2 === 0 ? BADGE_OUTER_RADIUS : BADGE_INNER_RADIUS;
+            const angle = (i * Math.PI) / BADGE_POINTS - Math.PI / 2;
+            const px = Math.cos(angle) * r;
+            const py = Math.sin(angle) * r;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = themeColor;
+        ctx.fill();
+
+        ctx.rotate(-BADGE_ROTATION);
+        ctx.font = `700 ${BADGE_TEXT_SIZE}px ${SANS_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(text, 0, 6, BADGE_INNER_RADIUS * 2);
+
+        ctx.restore();
+    }
+
+    // Add `amount` (may be negative) to each RGB channel of a #rrggbb colour
+    function shiftColor(hex, amount) {
+        const num = parseInt(hex.replace('#', ''), 16);
+        const clamp = v => Math.max(0, Math.min(255, v));
+        const r = clamp(((num >> 16) & 0xff) + amount);
+        const g = clamp(((num >> 8) & 0xff) + amount);
+        const b = clamp((num & 0xff) + amount);
+        return '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+    }
+
+    function roundedRect(ctx, x, y, w, h, r) {
+        const radius = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + w, y, x + w, y + h, radius);
+        ctx.arcTo(x + w, y + h, x, y + h, radius);
+        ctx.arcTo(x, y + h, x, y, radius);
+        ctx.arcTo(x, y, x + w, y, radius);
+        ctx.closePath();
+    }
+
+    function balanceText(text) {
+        if (!text) return [""];
+        const words = text.split(' ');
+        if (words.length <= 1) return [text];
+
+        let bestDiff = Infinity;
+        let bestSplit = 1;
+
+        for (let i = 1; i < words.length; i++) {
+            const line1 = words.slice(0, i).join(' ');
+            const line2 = words.slice(i).join(' ');
+            const diff = Math.abs(line1.length - line2.length);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                bestSplit = i;
+            }
+        }
+
+        return [
+            words.slice(0, bestSplit).join(' '),
+            words.slice(bestSplit).join(' ')
+        ];
+    }
+});
