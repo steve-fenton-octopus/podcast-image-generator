@@ -122,9 +122,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const seriesTitleInput = document.getElementById('seriesTitle');
     const episodeTitleInput = document.getElementById('episodeTitle');
     const episodeNumberInput = document.getElementById('episodeNumber');
-    const themeColorInput = document.getElementById('themeColor');
+    const borderColorInput = document.getElementById('borderColor');
     const colorModeInputs = document.querySelectorAll('input[name="colorMode"]');
     const chevronColorInput = document.getElementById('chevronColor');
+    const chevronBorderColorInput = document.getElementById('chevronBorderColor');
     const canvasColorInput = document.getElementById('canvasColor');
 
     // Reset the chevron and canvas pickers to the defaults for the chosen mode
@@ -237,12 +238,13 @@ document.addEventListener('DOMContentLoaded', () => {
     seriesTitleInput.addEventListener('input', refreshPreview);
     episodeTitleInput.addEventListener('input', refreshPreview);
     episodeNumberInput.addEventListener('input', refreshPreview);
-    themeColorInput.addEventListener('input', refreshPreview);
+    borderColorInput.addEventListener('input', refreshPreview);
     colorModeInputs.forEach(input => input.addEventListener('change', () => {
         applyModeDefaults();
         refreshPreview();
     }));
     chevronColorInput.addEventListener('input', refreshPreview);
+    chevronBorderColorInput.addEventListener('input', refreshPreview);
     canvasColorInput.addEventListener('input', refreshPreview);
     applyModeDefaults();
 
@@ -290,12 +292,12 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderCanvas(renderCtx, isCover = false) {
         const width = renderCtx.canvas.width;
         const height = renderCtx.canvas.height;
-        const themeColor = themeColorInput.value;
+        const borderColor = borderColorInput.value;
         const mode = getColorMode();
         P = PALETTES[mode];
         currentLogo = logos[mode];
 
-        drawBackground(renderCtx, width, height, themeColor, isCover);
+        drawBackground(renderCtx, width, height, isCover);
         drawLogo(renderCtx, width / 2, LOGO_Y);
 
         if (isCover) {
@@ -305,8 +307,8 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         drawSeriesTitle(renderCtx, seriesTitleInput.value, width / 2, SERIES_TITLE_Y);
-        drawParticipants(renderCtx, width, themeColor);
-        drawEpisodeBadge(renderCtx, episodeNumberInput.value, themeColor, width);
+        drawParticipants(renderCtx, width, borderColor);
+        drawEpisodeBadge(renderCtx, episodeNumberInput.value, width);
         drawEpisodeTitle(renderCtx, [episodeTitleInput.value], width / 2, EPISODE_TITLE_Y, EPISODE_TITLE_SIZE, width - 160);
     }
 
@@ -318,7 +320,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderPortraitCanvas(renderCtx) {
         const width = renderCtx.canvas.width;
         const height = renderCtx.canvas.height;
-        const themeColor = themeColorInput.value;
+        const borderColor = borderColorInput.value;
         const mode = getColorMode();
         P = PALETTES[mode];
         currentLogo = logos[mode];
@@ -343,16 +345,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const zoneTop = peakY + 120;
         const zone = { x: 90, y: zoneTop, w: width - 180, h: height - zoneTop - 130 };
 
-        drawBackground(renderCtx, width, height, themeColor, false, { peakY, sideY: peakY + width * 0.3 });
+        drawBackground(renderCtx, width, height, false, { peakY, sideY: peakY + width * 0.3 });
         drawLogo(renderCtx, centerX, logoY);
         drawSeriesTitle(renderCtx, seriesTitleInput.value, centerX, seriesY, seriesSize);
         drawEpisodeTitle(renderCtx, title.lines, centerX, titleCenterY, title.size, textMaxWidth);
 
-        const grid = drawParticipantsInZone(renderCtx, zone, themeColor);
+        const grid = drawParticipantsInZone(renderCtx, zone, borderColor);
         // Name pills sit on the panels' bottom edges, so the top-right corner is free for the badge.
         const corner = grid || { right: zone.x + zone.w, top: zone.y };
         const badgeReach = BADGE_OUTER_RADIUS * PORTRAIT_BADGE_SCALE;
-        drawEpisodeBadge(renderCtx, episodeNumberInput.value, themeColor, width,
+        drawEpisodeBadge(renderCtx, episodeNumberInput.value, width,
             { x: Math.min(corner.right - 10, width - badgeReach - 20), y: corner.top + 10 }, PORTRAIT_BADGE_SCALE);
     }
 
@@ -419,7 +421,7 @@ document.addEventListener('DOMContentLoaded', () => {
      * Lays participant panels out in a centred grid (1 column for one person, otherwise 2),
      * each with its name pill on the bottom edge. Returns the top row's top-right corner.
      */
-    function drawParticipantsInZone(ctx, zone, themeColor) {
+    function drawParticipantsInZone(ctx, zone, borderColor) {
         const active = STATE.participants.filter(p => p.imgObj);
         if (active.length === 0) return null;
 
@@ -449,14 +451,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const x = zone.x + (zone.w - rowW) / 2 + col * (panelW + gapX);
             const y = startY + row * (panelH + pillReserve + gapY);
             if (row === 0) right = Math.max(right, x + panelW);
-            drawParticipantPanel(ctx, p, x, y, panelW, panelH, themeColor);
+            drawParticipantPanel(ctx, p, x, y, panelW, panelH, borderColor);
             drawNamePill(ctx, p.name, x, y + panelH, panelW);
         });
 
         return { right, top: startY };
     }
 
-    function drawBackground(ctx, width, height, themeColor, isCover, geometry = null) {
+    function drawBackground(ctx, width, height, isCover, geometry = null) {
         ctx.save();
 
         ctx.fillStyle = canvasColorInput.value;
@@ -484,7 +486,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.lineTo(width / 2, peakY);
         ctx.lineTo(width + overreach, sideY + slope * overreach);
         ctx.lineWidth = CHEVRON_LINE_WIDTH;
-        ctx.strokeStyle = themeColor;
+        ctx.strokeStyle = chevronBorderColorInput.value;
         ctx.lineJoin = 'miter';
         ctx.miterLimit = 20;
         ctx.stroke();
@@ -584,7 +586,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.restore();
     }
 
-    function drawParticipants(ctx, width, themeColor) {
+    function drawParticipants(ctx, width, borderColor) {
         const activeParticipants = STATE.participants.filter(p => p.imgObj);
         if (activeParticipants.length === 0) return;
 
@@ -603,12 +605,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         activeParticipants.forEach((p, idx) => {
             const x = startX + idx * (panelWidth + gap);
-            drawParticipantPanel(ctx, p, x, PANEL_Y, panelWidth, PANEL_HEIGHT, themeColor);
+            drawParticipantPanel(ctx, p, x, PANEL_Y, panelWidth, PANEL_HEIGHT, borderColor);
             drawNamePill(ctx, p.name, x, PANEL_Y + PANEL_HEIGHT, panelWidth);
         });
     }
 
-    function drawParticipantPanel(ctx, p, x, y, w, h, themeColor) {
+    function drawParticipantPanel(ctx, p, x, y, w, h, borderColor) {
         ctx.save();
 
         // Soft shadow
@@ -616,7 +618,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.shadowBlur = 30;
         ctx.shadowOffsetY = 10;
         roundedRect(ctx, x, y, w, h, PANEL_RADIUS);
-        ctx.fillStyle = themeColor;
+        ctx.fillStyle = borderColor;
         ctx.fill();
         ctx.shadowColor = 'transparent';
 
@@ -670,7 +672,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.restore();
     }
 
-    function drawEpisodeBadge(ctx, text, themeColor, width, position = null, scale = 1) {
+    function drawEpisodeBadge(ctx, text, width, position = null, scale = 1) {
         if (!text) return;
 
         ctx.save();
@@ -693,14 +695,14 @@ document.addEventListener('DOMContentLoaded', () => {
             else ctx.lineTo(px, py);
         }
         ctx.closePath();
-        ctx.fillStyle = themeColor;
+        ctx.fillStyle = P.pillBg; // matches the name pills
         ctx.fill();
 
         ctx.rotate(-BADGE_ROTATION);
         ctx.font = `700 ${BADGE_TEXT_SIZE}px ${SANS_FONT}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = P.pillText;
         ctx.fillText(text, 0, 6, BADGE_INNER_RADIUS * 2);
 
         ctx.restore();
