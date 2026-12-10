@@ -1,6 +1,11 @@
 document.addEventListener('DOMContentLoaded', () => {
     const FONT_LOAD_DELAY_MS = 200;
     const COVER_CANVAS_SIZE = 1440;
+    const PORTRAIT_CANVAS_WIDTH = 1440;
+    const PORTRAIT_CANVAS_HEIGHT = 2560;
+    /** Episode title never shrinks below this size in portrait; it wraps onto more lines instead. */
+    const PORTRAIT_MIN_TITLE_SIZE = 120;
+    const PORTRAIT_MAX_TITLE_LINES = 4;
 
     const SERIES_TITLE_Y = 200;
     const SERIES_TITLE_SIZE = 190;
@@ -46,6 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const generateBtn = document.getElementById('generate-btn');
     const downloadBtn = document.getElementById('download-btn');
     const downloadCoverBtn = document.getElementById('download-cover-btn');
+    const downloadPortraitBtn = document.getElementById('download-portrait-btn');
     const addParticipantBtn = document.getElementById('add-participant');
 
     // Form elements
@@ -150,6 +156,7 @@ document.addEventListener('DOMContentLoaded', () => {
         refreshPreview();
         downloadBtn.disabled = false;
         downloadCoverBtn.disabled = false;
+        downloadPortraitBtn.disabled = false;
     });
 
     downloadBtn.addEventListener('click', () => {
@@ -160,19 +167,25 @@ document.addEventListener('DOMContentLoaded', () => {
         link.click();
     });
 
-    downloadCoverBtn.addEventListener('click', () => {
+    function downloadOffscreen(width, height, render, suffix) {
         const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = COVER_CANVAS_SIZE;
-        tempCanvas.height = COVER_CANVAS_SIZE;
-
-        const coverCtx = tempCanvas.getContext('2d');
-        renderCanvas(coverCtx, true);
+        tempCanvas.width = width;
+        tempCanvas.height = height;
+        render(tempCanvas.getContext('2d'));
 
         const link = document.createElement('a');
         const episodeFileName = slugifyEpisodeFilename(episodeTitleInput.value);
-        link.download = `${episodeFileName}-cover.png`;
+        link.download = `${episodeFileName}-${suffix}.png`;
         link.href = tempCanvas.toDataURL('image/png');
         link.click();
+    }
+
+    downloadCoverBtn.addEventListener('click', () => {
+        downloadOffscreen(COVER_CANVAS_SIZE, COVER_CANVAS_SIZE, (c) => renderCanvas(c, true), 'cover');
+    });
+
+    downloadPortraitBtn.addEventListener('click', () => {
+        downloadOffscreen(PORTRAIT_CANVAS_WIDTH, PORTRAIT_CANVAS_HEIGHT, renderPortraitCanvas, 'portrait');
     });
 
     // ----------------------------------------------------
@@ -219,13 +232,171 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    function drawChevron(ctx, width, height, baseColor) {
+    /**
+     * Portrait (1440x2560) layout: series and episode title stacked at the top,
+     * participant panels in a grid below, episode number stuck on the grid's top-right corner.
+     */
+    function renderPortraitCanvas(renderCtx) {
+        const width = renderCtx.canvas.width;
+        const height = renderCtx.canvas.height;
+        const themeColor = themeColorInput.value;
+        const pattern = backgroundPatternSelect ? backgroundPatternSelect.value : 'chevron';
+
+        const padX = 110;
+        const textMaxWidth = width - 2 * padX;
+        const centerX = width / 2;
+
+        // Measure the text first so the participant zone can take whatever is left.
+        const seriesSize = fitFontSize(renderCtx, seriesTitleInput.value, textMaxWidth, SERIES_TITLE_SIZE, 80);
+        const title = fitWrappedTitle(renderCtx, episodeTitleInput.value, textMaxWidth);
+        const titleBlockH = title.lines.length * title.size * 1.1;
+
+        const seriesY = 120 + seriesSize / 2;
+        const titleTop = seriesY + seriesSize / 2 + 80;
+        const titleCenterY = titleTop + titleBlockH / 2;
+        const textBottom = titleTop + titleBlockH + title.size * 0.1; // allow for 3D extrusion
+
+        const zoneTop = textBottom + 170;
+        const zone = { x: 90, y: zoneTop, w: width - 180, h: height - zoneTop - 120 };
+
+        renderCtx.fillStyle = '#111';
+        renderCtx.fillRect(0, 0, width, height);
+
+        if (pattern === 'sunburst') {
+            drawSunburst(renderCtx, width, height, themeColor, { x: width / 2, y: zone.y + zone.h / 2 });
+        } else {
+            // Peak just under the text so the titles sit on the lighter half and the panels on the solid half.
+            const peakY = textBottom + 60;
+            drawChevron(renderCtx, width, height, themeColor, { peakY, sideY: peakY + width * 0.32 });
+        }
+        drawHalftone(renderCtx, width, height);
+
+        const grid = drawParticipantsInZone(renderCtx, zone);
+
+        // Stick the episode number on the bottom-right corner of the last photo (name tags sit top-left).
+        const corner = grid || { right: zone.x + zone.w, bottom: zone.y + zone.h };
+        drawEpisodeNumber(renderCtx, width, height, episodeNumberInput.value, themeColor,
+            { x: Math.min(corner.right, width - 175), y: Math.min(corner.bottom, height - 170) }, 0.8);
+
+        drawText(renderCtx, seriesTitleInput.value, centerX, seriesY, seriesSize, '#ffffff', true, -0.05);
+        // Shift left by half the extrusion depth so the 3D title looks optically centred.
+        drawText(renderCtx, title.lines, centerX - title.size * 0.05, titleCenterY, title.size, '#ffea00', false, 0, true);
+    }
+
+    /** Largest size (down to minSize) at which a single line fits maxWidth. */
+    function fitFontSize(ctx, text, maxWidth, maxSize, minSize) {
+        if (!text) return maxSize;
+        ctx.save();
+        let size = maxSize;
+        for (; size > minSize; size -= 5) {
+            ctx.font = `${size}px "Bangers", impact, sans-serif`;
+            if (ctx.measureText(text).width <= maxWidth) break;
+        }
+        ctx.restore();
+        return size;
+    }
+
+    /**
+     * Wraps the episode title to fit maxWidth, shrinking the font only when the title
+     * would otherwise need more than PORTRAIT_MAX_TITLE_LINES lines. Lines are balanced.
+     */
+    function fitWrappedTitle(ctx, text, maxWidth) {
+        ctx.save();
+        let size = EPISODE_TITLE_SIZE;
+        let lines = [text || ''];
+        for (; size >= PORTRAIT_MIN_TITLE_SIZE; size -= 10) {
+            ctx.font = `${size}px "Bangers", impact, sans-serif`;
+            lines = balancedWrap(ctx, text || '', maxWidth);
+            if (lines.length <= PORTRAIT_MAX_TITLE_LINES) break;
+        }
+        ctx.restore();
+        return { size: Math.max(size, PORTRAIT_MIN_TITLE_SIZE), lines };
+    }
+
+    function greedyWrap(ctx, words, maxWidth) {
+        const lines = [];
+        let current = '';
+        words.forEach((word) => {
+            const candidate = current ? `${current} ${word}` : word;
+            if (current && ctx.measureText(candidate).width > maxWidth) {
+                lines.push(current);
+                current = word;
+            } else {
+                current = candidate;
+            }
+        });
+        if (current) lines.push(current);
+        return lines;
+    }
+
+    /** Greedy wrap, then narrow the width as far as possible without adding a line, to even out lengths. */
+    function balancedWrap(ctx, text, maxWidth) {
+        const words = text.split(/\s+/).filter(Boolean);
+        if (words.length === 0) return [''];
+        let best = greedyWrap(ctx, words, maxWidth);
+        for (let w = maxWidth - 20; w > 0; w -= 20) {
+            const attempt = greedyWrap(ctx, words, w);
+            if (attempt.length !== best.length) break;
+            best = attempt;
+        }
+        return best;
+    }
+
+    /**
+     * Lays participant panels out in a centred grid (1 column for one person, otherwise 2),
+     * with each name tag over the panel's top-left. Returns the last panel's bottom-right corner.
+     */
+    function drawParticipantsInZone(ctx, zone) {
+        const active = STATE.participants.filter(p => p.imgObj);
+        if (active.length === 0) return null;
+
+        const n = active.length;
+        const cols = n === 1 ? 1 : 2;
+        const rows = Math.ceil(n / cols);
+        const gapX = 90;
+        const gapY = 150; // room for the next row's name tag, which pokes above its panel
+        const shadowOffset = 25;
+        const maxAspect = n === 1 ? 1.35 : 1.6; // panel height / width
+
+        const maxPanelW = n === 1 ? zone.w * 0.78 : (zone.w - (cols - 1) * gapX) / cols;
+        const maxPanelH = (zone.h - (rows - 1) * gapY) / rows;
+        const panelH = Math.max(140, Math.min(maxPanelH, maxPanelW * maxAspect));
+        // When height is the constraint, narrow the panel so it doesn't become a wide letterbox.
+        const panelW = Math.min(maxPanelW, panelH / 0.9);
+
+        const gridH = rows * panelH + (rows - 1) * gapY;
+        const startY = zone.y + (zone.h - gridH) / 2;
+
+        ctx.save();
+        const rects = active.map((p, idx) => {
+            const row = Math.floor(idx / cols);
+            const col = idx % cols;
+            const inRow = Math.min(cols, n - row * cols);
+            const rowW = inRow * panelW + (inRow - 1) * gapX;
+            const rowX = zone.x + (zone.w - rowW - shadowOffset) / 2;
+            const x = rowX + col * (panelW + gapX);
+            const y = startY + row * (panelH + gapY);
+            drawParticipantPanel(ctx, p, idx, x, y, panelW, panelH);
+            return { p, idx, x, y };
+        });
+        // Name tags last so a tilted neighbour panel never covers one.
+        rects.forEach(({ p, idx, x, y }) => {
+            const jauntyAngle = -0.18 + (idx % 2 === 0 ? 0 : 0.06);
+            drawParticipantName(ctx, p.name, x + Math.min(220, panelW * 0.4), y + 20, jauntyAngle);
+        });
+        ctx.restore();
+
+        const last = rects[rects.length - 1];
+        return { right: last.x + panelW, bottom: last.y + panelH };
+    }
+
+    function drawChevron(ctx, width, height, baseColor, geometry = null) {
         ctx.save();
 
         const chevronHeight = height * CHEVRON_HEIGHT_RATIO;
         const midY = height / 2;
-        const peakY = midY - chevronHeight / 2;
-        const sideY = midY + chevronHeight / 2;
+        const peakY = geometry ? geometry.peakY : midY - chevronHeight / 2;
+        const sideY = geometry ? geometry.sideY : midY + chevronHeight / 2;
 
         // Upper half (lighter color)
         ctx.fillStyle = lightenColor(baseColor, 40);
@@ -260,9 +431,9 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.restore();
     }
 
-    function drawSunburst(ctx, width, height, baseColor) {
+    function drawSunburst(ctx, width, height, baseColor, origin = null) {
         ctx.save();
-        ctx.translate(width / 2, height / 2);
+        ctx.translate(origin ? origin.x : width / 2, origin ? origin.y : height / 2);
 
         const rays = SUNBURST_RAY_COUNT;
         const radius = Math.sqrt(width * width + height * height) + SUNBURST_RADIUS_PADDING;
@@ -328,75 +499,78 @@ document.addEventListener('DOMContentLoaded', () => {
 
         activeParticipants.forEach((p, idx) => {
             const x = startX + idx * (panelWidth + padding);
-
-            ctx.save();
-            ctx.translate(x + panelWidth / 2, panelY + panelHeight / 2);
-            const rotate = (idx % 2 === 0) ? -0.04 : 0.04;
-            ctx.rotate(rotate);
-            ctx.translate(-(x + panelWidth / 2), -(panelY + panelHeight / 2));
-
-            ctx.fillStyle = '#000000';
-            ctx.fillRect(x + 25, panelY + 25, panelWidth, panelHeight);
-
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x, panelY, panelWidth, panelHeight);
-            ctx.lineWidth = 15;
-            ctx.strokeStyle = '#000000';
-            ctx.strokeRect(x, panelY, panelWidth, panelHeight);
-
-            ctx.save();
-            const innerMargin = 15;
-            const irX = x + innerMargin;
-            const irY = panelY + innerMargin;
-            const irW = panelWidth - innerMargin * 2;
-            const irH = panelHeight - innerMargin * 2;
-
-            ctx.beginPath();
-            ctx.rect(irX, irY, irW, irH);
-            ctx.clip();
-
-            const imgRatio = p.imgObj.width / p.imgObj.height;
-            const boxRatio = irW / irH;
-
-            let drawW = irW;
-            let drawH = irH;
-            if (imgRatio > boxRatio) {
-                drawW = irH * imgRatio;
-                drawH = irH;
-            } else {
-                drawW = irW;
-                drawH = irW / imgRatio;
-            }
-            const dx = irX + (irW - drawW) / 2;
-            const dy = irY + (irH - drawH) / 2;
-
-            ctx.filter = 'contrast(120%) saturate(120%) brightness(110%)';
-            ctx.drawImage(p.imgObj, dx, dy, drawW, drawH);
-            ctx.filter = 'none';
-
-            const hSpacing = 12;
-            const hRadius = 4;
-            ctx.save();
-            ctx.globalCompositeOperation = 'overlay';
-            ctx.globalAlpha = 0.6;
-            ctx.fillStyle = '#000';
-            for (let hy = Math.floor(irY / hSpacing) * hSpacing; hy < irY + irH + hSpacing; hy += hSpacing) {
-                for (let hx = Math.floor(irX / hSpacing) * hSpacing; hx < irX + irW + hSpacing; hx += hSpacing) {
-                    const shiftX = Math.floor(hy / hSpacing) % 2 === 0 ? 0 : hSpacing / 2;
-                    ctx.beginPath();
-                    ctx.arc(hx + shiftX, hy, hRadius, 0, Math.PI * 2);
-                    ctx.fill();
-                }
-            }
-            ctx.restore();
-
-            ctx.restore();
-            ctx.restore();
-
+            drawParticipantPanel(ctx, p, idx, x, panelY, panelWidth, panelHeight);
             const jauntyAngle = -0.18 + (idx % 2 === 0 ? 0 : 0.06);
             drawParticipantName(ctx, p.name, x + 220, panelY + 20, jauntyAngle);
         });
 
+        ctx.restore();
+    }
+
+    /** Draws one comic panel (photo + halftone) with its top-left at (x, panelY). Name tag is drawn separately. */
+    function drawParticipantPanel(ctx, p, idx, x, panelY, panelWidth, panelHeight) {
+        ctx.save();
+        ctx.translate(x + panelWidth / 2, panelY + panelHeight / 2);
+        const rotate = (idx % 2 === 0) ? -0.04 : 0.04;
+        ctx.rotate(rotate);
+        ctx.translate(-(x + panelWidth / 2), -(panelY + panelHeight / 2));
+
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(x + 25, panelY + 25, panelWidth, panelHeight);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x, panelY, panelWidth, panelHeight);
+        ctx.lineWidth = 15;
+        ctx.strokeStyle = '#000000';
+        ctx.strokeRect(x, panelY, panelWidth, panelHeight);
+
+        ctx.save();
+        const innerMargin = 15;
+        const irX = x + innerMargin;
+        const irY = panelY + innerMargin;
+        const irW = panelWidth - innerMargin * 2;
+        const irH = panelHeight - innerMargin * 2;
+
+        ctx.beginPath();
+        ctx.rect(irX, irY, irW, irH);
+        ctx.clip();
+
+        const imgRatio = p.imgObj.width / p.imgObj.height;
+        const boxRatio = irW / irH;
+
+        let drawW = irW;
+        let drawH = irH;
+        if (imgRatio > boxRatio) {
+            drawW = irH * imgRatio;
+            drawH = irH;
+        } else {
+            drawW = irW;
+            drawH = irW / imgRatio;
+        }
+        const dx = irX + (irW - drawW) / 2;
+        const dy = irY + (irH - drawH) / 2;
+
+        ctx.filter = 'contrast(120%) saturate(120%) brightness(110%)';
+        ctx.drawImage(p.imgObj, dx, dy, drawW, drawH);
+        ctx.filter = 'none';
+
+        const hSpacing = 12;
+        const hRadius = 4;
+        ctx.save();
+        ctx.globalCompositeOperation = 'overlay';
+        ctx.globalAlpha = 0.6;
+        ctx.fillStyle = '#000';
+        for (let hy = Math.floor(irY / hSpacing) * hSpacing; hy < irY + irH + hSpacing; hy += hSpacing) {
+            for (let hx = Math.floor(irX / hSpacing) * hSpacing; hx < irX + irW + hSpacing; hx += hSpacing) {
+                const shiftX = Math.floor(hy / hSpacing) % 2 === 0 ? 0 : hSpacing / 2;
+                ctx.beginPath();
+                ctx.arc(hx + shiftX, hy, hRadius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        ctx.restore();
+
+        ctx.restore();
         ctx.restore();
     }
 
@@ -430,15 +604,16 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.restore();
     }
 
-    function drawEpisodeNumber(ctx, width, height, text, themeColor) {
+    function drawEpisodeNumber(ctx, width, height, text, themeColor, position = null, scale = 1) {
         if (!text) return;
 
         ctx.save();
 
-        const x = width - 300;
-        const y = 220;
+        const x = position ? position.x : width - 300;
+        const y = position ? position.y : 220;
 
         ctx.translate(x, y);
+        ctx.scale(scale, scale);
 
         const points = 16;
         const outerRadius = 190;
@@ -514,7 +689,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const lineY = startY + index * lineHeight;
 
             if (is3D) {
-                const extrudeDist = 20;
+                const extrudeDist = Math.round(fontSize * 0.1);
                 ctx.fillStyle = '#000000';
                 for (let i = extrudeDist; i > 0; i--) {
                     ctx.fillText(line, i, i + lineY);

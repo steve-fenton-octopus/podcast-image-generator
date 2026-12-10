@@ -1,6 +1,8 @@
 document.addEventListener('DOMContentLoaded', () => {
     const FONT_LOAD_DELAY_MS = 200;
     const COVER_CANVAS_SIZE = 1440;
+    const PORTRAIT_CANVAS_WIDTH = 1440;
+    const PORTRAIT_CANVAS_HEIGHT = 2560;
 
     // Palette
     const PALETTES = {
@@ -46,6 +48,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const EPISODE_TITLE_SIZE = 116;
     const EPISODE_TITLE_Y = 1290;
     const COVER_EPISODE_TITLE_SIZE = 130;
+    const PORTRAIT_EPISODE_TITLE_SIZE = 130;
+    /** Episode title never shrinks below this size in portrait; it wraps onto more lines instead. */
+    const PORTRAIT_MIN_TITLE_SIZE = 90;
+    const PORTRAIT_MAX_TITLE_LINES = 4;
+    const PORTRAIT_BADGE_SCALE = 0.65;
 
     const CHEVRON_PEAK_Y = 385;
     const CHEVRON_SIDE_Y = 1255;
@@ -136,6 +143,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const generateBtn = document.getElementById('generate-btn');
     const downloadBtn = document.getElementById('download-btn');
     const downloadCoverBtn = document.getElementById('download-cover-btn');
+    const downloadPortraitBtn = document.getElementById('download-portrait-btn');
     const addParticipantBtn = document.getElementById('add-participant');
 
     // Form elements
@@ -242,6 +250,7 @@ document.addEventListener('DOMContentLoaded', () => {
         refreshPreview();
         downloadBtn.disabled = false;
         downloadCoverBtn.disabled = false;
+        downloadPortraitBtn.disabled = false;
     });
 
     downloadBtn.addEventListener('click', () => {
@@ -252,19 +261,25 @@ document.addEventListener('DOMContentLoaded', () => {
         link.click();
     });
 
-    downloadCoverBtn.addEventListener('click', () => {
+    function downloadOffscreen(width, height, render, suffix) {
         const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = COVER_CANVAS_SIZE;
-        tempCanvas.height = COVER_CANVAS_SIZE;
-
-        const coverCtx = tempCanvas.getContext('2d');
-        renderCanvas(coverCtx, true);
+        tempCanvas.width = width;
+        tempCanvas.height = height;
+        render(tempCanvas.getContext('2d'));
 
         const link = document.createElement('a');
         const episodeFileName = slugifyEpisodeFilename(episodeTitleInput.value);
-        link.download = `${episodeFileName}-cover.png`;
+        link.download = `${episodeFileName}-${suffix}.png`;
         link.href = tempCanvas.toDataURL('image/png');
         link.click();
+    }
+
+    downloadCoverBtn.addEventListener('click', () => {
+        downloadOffscreen(COVER_CANVAS_SIZE, COVER_CANVAS_SIZE, (c) => renderCanvas(c, true), 'cover');
+    });
+
+    downloadPortraitBtn.addEventListener('click', () => {
+        downloadOffscreen(PORTRAIT_CANVAS_WIDTH, PORTRAIT_CANVAS_HEIGHT, renderPortraitCanvas, 'portrait');
     });
 
     // ----------------------------------------------------
@@ -295,7 +310,153 @@ document.addEventListener('DOMContentLoaded', () => {
         drawEpisodeTitle(renderCtx, [episodeTitleInput.value], width / 2, EPISODE_TITLE_Y, EPISODE_TITLE_SIZE, width - 160);
     }
 
-    function drawBackground(ctx, width, height, themeColor, isCover) {
+    /**
+     * Portrait (1440x2560) layout: logo, series title and wrapped episode title at the top,
+     * chevron peaking just below them, participant panels in a grid on the chevron,
+     * and a smaller episode badge on the grid's top-right corner.
+     */
+    function renderPortraitCanvas(renderCtx) {
+        const width = renderCtx.canvas.width;
+        const height = renderCtx.canvas.height;
+        const themeColor = themeColorInput.value;
+        const mode = getColorMode();
+        P = PALETTES[mode];
+        currentLogo = logos[mode];
+
+        const textMaxWidth = width - 2 * 110;
+        const centerX = width / 2;
+
+        // Measure the text first so the participant zone can take whatever is left.
+        const seriesSize = fitFontSize(renderCtx, seriesTitleInput.value, textMaxWidth, SERIES_TITLE_SIZE, 50,
+            (size) => `700 ${size}px ${MONO_FONT}`);
+        const title = fitWrappedTitle(renderCtx, episodeTitleInput.value, textMaxWidth);
+        const titleLineHeight = title.size * 1.15;
+        const titleBlockH = title.lines.length * titleLineHeight;
+
+        const logoY = 130;
+        const seriesY = 270;
+        const titleTop = seriesY + seriesSize / 2 + 80;
+        const titleCenterY = titleTop + titleBlockH / 2;
+        const textBottom = titleTop + titleBlockH;
+
+        const peakY = textBottom + 80;
+        const zoneTop = peakY + 120;
+        const zone = { x: 90, y: zoneTop, w: width - 180, h: height - zoneTop - 130 };
+
+        drawBackground(renderCtx, width, height, themeColor, false, { peakY, sideY: peakY + width * 0.3 });
+        drawLogo(renderCtx, centerX, logoY);
+        drawSeriesTitle(renderCtx, seriesTitleInput.value, centerX, seriesY, seriesSize);
+        drawEpisodeTitle(renderCtx, title.lines, centerX, titleCenterY, title.size, textMaxWidth);
+
+        const grid = drawParticipantsInZone(renderCtx, zone, themeColor);
+        // Name pills sit on the panels' bottom edges, so the top-right corner is free for the badge.
+        const corner = grid || { right: zone.x + zone.w, top: zone.y };
+        const badgeReach = BADGE_OUTER_RADIUS * PORTRAIT_BADGE_SCALE;
+        drawEpisodeBadge(renderCtx, episodeNumberInput.value, themeColor, width,
+            { x: Math.min(corner.right - 10, width - badgeReach - 20), y: corner.top + 10 }, PORTRAIT_BADGE_SCALE);
+    }
+
+    /** Largest size (down to minSize) at which a single line fits maxWidth. */
+    function fitFontSize(ctx, text, maxWidth, maxSize, minSize, fontFor) {
+        if (!text) return maxSize;
+        ctx.save();
+        let size = maxSize;
+        for (; size > minSize; size -= 4) {
+            ctx.font = fontFor(size);
+            if (ctx.measureText(text).width <= maxWidth) break;
+        }
+        ctx.restore();
+        return size;
+    }
+
+    /**
+     * Wraps the episode title to fit maxWidth, shrinking the font only when the title
+     * would otherwise need more than PORTRAIT_MAX_TITLE_LINES lines. Lines are balanced.
+     */
+    function fitWrappedTitle(ctx, text, maxWidth) {
+        ctx.save();
+        let size = PORTRAIT_EPISODE_TITLE_SIZE;
+        let lines = [text || ''];
+        for (; size >= PORTRAIT_MIN_TITLE_SIZE; size -= 8) {
+            ctx.font = `400 ${size}px ${SANS_FONT}`;
+            lines = balancedWrap(ctx, text || '', maxWidth);
+            if (lines.length <= PORTRAIT_MAX_TITLE_LINES) break;
+        }
+        ctx.restore();
+        return { size: Math.max(size, PORTRAIT_MIN_TITLE_SIZE), lines };
+    }
+
+    function greedyWrap(ctx, words, maxWidth) {
+        const lines = [];
+        let current = '';
+        words.forEach((word) => {
+            const candidate = current ? `${current} ${word}` : word;
+            if (current && ctx.measureText(candidate).width > maxWidth) {
+                lines.push(current);
+                current = word;
+            } else {
+                current = candidate;
+            }
+        });
+        if (current) lines.push(current);
+        return lines;
+    }
+
+    /** Greedy wrap, then narrow the width as far as possible without adding a line, to even out lengths. */
+    function balancedWrap(ctx, text, maxWidth) {
+        const words = text.split(/\s+/).filter(Boolean);
+        if (words.length === 0) return [''];
+        let best = greedyWrap(ctx, words, maxWidth);
+        for (let w = maxWidth - 20; w > 0; w -= 20) {
+            const attempt = greedyWrap(ctx, words, w);
+            if (attempt.length !== best.length) break;
+            best = attempt;
+        }
+        return best;
+    }
+
+    /**
+     * Lays participant panels out in a centred grid (1 column for one person, otherwise 2),
+     * each with its name pill on the bottom edge. Returns the top row's top-right corner.
+     */
+    function drawParticipantsInZone(ctx, zone, themeColor) {
+        const active = STATE.participants.filter(p => p.imgObj);
+        if (active.length === 0) return null;
+
+        const n = active.length;
+        const cols = n === 1 ? 1 : 2;
+        const rows = Math.ceil(n / cols);
+        const gapX = 90;
+        const gapY = 110; // clears the name pill that hangs below each panel
+        const pillReserve = NAME_PILL_HEIGHT / 2 + NAME_PILL_OFFSET;
+        const maxAspect = PANEL_HEIGHT / PANEL_WIDTH;
+
+        const maxPanelW = n === 1 ? zone.w * 0.72 : (zone.w - (cols - 1) * gapX) / cols;
+        const maxPanelH = (zone.h - rows * pillReserve - (rows - 1) * gapY) / rows;
+        const panelH = Math.max(140, Math.min(maxPanelH, maxPanelW * maxAspect));
+        // Keep the landscape's panel proportions when height is the constraint.
+        const panelW = Math.min(maxPanelW, panelH / maxAspect);
+
+        const gridH = rows * (panelH + pillReserve) + (rows - 1) * gapY;
+        const startY = zone.y + (zone.h - gridH) / 2;
+        let right = 0;
+
+        active.forEach((p, idx) => {
+            const row = Math.floor(idx / cols);
+            const col = idx % cols;
+            const inRow = Math.min(cols, n - row * cols);
+            const rowW = inRow * panelW + (inRow - 1) * gapX;
+            const x = zone.x + (zone.w - rowW) / 2 + col * (panelW + gapX);
+            const y = startY + row * (panelH + pillReserve + gapY);
+            if (row === 0) right = Math.max(right, x + panelW);
+            drawParticipantPanel(ctx, p, x, y, panelW, panelH, themeColor);
+            drawNamePill(ctx, p.name, x, y + panelH, panelW);
+        });
+
+        return { right, top: startY };
+    }
+
+    function drawBackground(ctx, width, height, themeColor, isCover, geometry = null) {
         ctx.save();
 
         ctx.fillStyle = canvasColorInput.value;
@@ -303,8 +464,8 @@ document.addEventListener('DOMContentLoaded', () => {
         drawDiamondPattern(ctx, width, height);
 
         // The cover is square, so scale the chevron geometry to keep a similar look
-        const peakY = isCover ? height * 0.42 : CHEVRON_PEAK_Y;
-        const sideY = isCover ? height * 0.9 : CHEVRON_SIDE_Y;
+        const peakY = geometry ? geometry.peakY : (isCover ? height * 0.42 : CHEVRON_PEAK_Y);
+        const sideY = geometry ? geometry.sideY : (isCover ? height * 0.9 : CHEVRON_SIDE_Y);
 
         ctx.beginPath();
         ctx.moveTo(0, sideY);
@@ -394,10 +555,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    function drawSeriesTitle(ctx, text, x, y) {
+    function drawSeriesTitle(ctx, text, x, y, fontSize = SERIES_TITLE_SIZE) {
         if (!text) return;
         ctx.save();
-        ctx.font = `700 ${SERIES_TITLE_SIZE}px ${MONO_FONT}`;
+        ctx.font = `700 ${fontSize}px ${MONO_FONT}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = P.text;
@@ -509,12 +670,17 @@ document.addEventListener('DOMContentLoaded', () => {
         ctx.restore();
     }
 
-    function drawEpisodeBadge(ctx, text, themeColor, width) {
+    function drawEpisodeBadge(ctx, text, themeColor, width, position = null, scale = 1) {
         if (!text) return;
 
         ctx.save();
         const scaleX = width / 2560;
-        ctx.translate(BADGE_X * scaleX, BADGE_Y);
+        if (position) {
+            ctx.translate(position.x, position.y);
+        } else {
+            ctx.translate(BADGE_X * scaleX, BADGE_Y);
+        }
+        ctx.scale(scale, scale);
         ctx.rotate(BADGE_ROTATION);
 
         ctx.beginPath();
